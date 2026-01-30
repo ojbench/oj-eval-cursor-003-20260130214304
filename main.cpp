@@ -40,6 +40,11 @@ int duration_time = 0, problem_count = 0;
 bool scoreboard_frozen = false;
 vector<string> last_flush_ranking;
 
+// Cached ranking keys for faster sort (used in SCROLL loop)
+map<string, pair<pair<int, int>, vector<int>>> rank_cache;
+bool rank_cache_valid = false;
+bool use_cache = false;
+
 int problem_id(char c) { return c - 'A'; }
 char problem_char(int id) { return 'A' + id; }
 
@@ -61,7 +66,41 @@ void get_ranking_data(const string& team_name, int& solved, int& penalty, vector
     sort(solve_times.begin(), solve_times.end());
 }
 
+void update_team_cache(const string& team_name) {
+    int solved, penalty;
+    vector<int> st;
+    get_ranking_data(team_name, solved, penalty, st);
+    rank_cache[team_name] = {{solved, penalty}, st};
+}
+
+void update_rank_cache() {
+    if (!rank_cache_valid) {
+        rank_cache.clear();
+        for (const auto& p : teams) {
+            update_team_cache(p.first);
+        }
+        rank_cache_valid = true;
+    }
+}
+
+bool team_rank_less_cached(const string& a, const string& b) {
+    const auto& ka = rank_cache[a];
+    const auto& kb = rank_cache[b];
+    int sa = ka.first.first, pa = ka.first.second;
+    int sb = kb.first.first, pb = kb.first.second;
+    const auto& ta = ka.second, & tb = kb.second;
+    if (sa != sb) return sa > sb;
+    if (pa != pb) return pa < pb;
+    for (int i = (int)ta.size() - 1; i >= 0; i--) {
+        if (i >= (int)tb.size()) return false;
+        if (ta[i] != tb[i]) return ta[i] < tb[i];
+    }
+    if (ta.size() != tb.size()) return ta.size() < tb.size();
+    return a < b;
+}
+
 bool team_rank_less(const string& a, const string& b) {
+    if (use_cache) return team_rank_less_cached(a, b);
     int sa, pa, sb, pb;
     vector<int> ta, tb;
     get_ranking_data(a, sa, pa, ta);
@@ -77,6 +116,7 @@ bool team_rank_less(const string& a, const string& b) {
 }
 
 vector<string> compute_ranking() {
+    use_cache = false;
     vector<string> result;
     for (const auto& p : teams) result.push_back(p.first);
     sort(result.begin(), result.end(), team_rank_less);
@@ -132,6 +172,7 @@ void process_submission(const string& team_name, const string& problem_name, con
     }
     
     if (p.solved) return;
+    rank_cache_valid = false;
     if (is_accepted(status)) {
         p.solved = true;
         p.first_AC_time = time;
@@ -158,6 +199,7 @@ void unfreeze_problem(const string& team_name, int pid) {
         }
     }
     p.frozen_submissions.clear();
+    rank_cache_valid = false;
 }
 
 bool has_frozen_problems(const string& team_name) {
@@ -233,8 +275,12 @@ int main() {
                 last_flush_ranking = compute_ranking();
                 output_scoreboard(last_flush_ranking);
                 
+                update_rank_cache();
+                use_cache = true;
                 while (true) {
-                    vector<string> ranking = compute_ranking();
+                    vector<string> ranking;
+                    for (const auto& p : teams) ranking.push_back(p.first);
+                    sort(ranking.begin(), ranking.end(), team_rank_less);
                     string target_team;
                     int target_problem = -1;
                     for (int i = (int)ranking.size() - 1; i >= 0; i--) {
@@ -250,11 +296,13 @@ int main() {
                     for (size_t i = 0; i < ranking.size(); i++) {
                         if (ranking[i] == target_team) { old_rank = i + 1; break; }
                     }
-                    string old_team_at_rank = (old_rank > 0) ? ranking[old_rank - 1] : "";
                     
                     unfreeze_problem(target_team, target_problem);
+                    update_team_cache(target_team);
                     
-                    vector<string> new_ranking = compute_ranking();
+                    vector<string> new_ranking;
+                    for (const auto& p : teams) new_ranking.push_back(p.first);
+                    sort(new_ranking.begin(), new_ranking.end(), team_rank_less);
                     int new_rank = -1;
                     for (size_t i = 0; i < new_ranking.size(); i++) {
                         if (new_ranking[i] == target_team) { new_rank = i + 1; break; }
@@ -270,6 +318,7 @@ int main() {
                 }
                 
                 scoreboard_frozen = false;
+                use_cache = false;
                 last_flush_ranking = compute_ranking();
                 output_scoreboard(last_flush_ranking);
             }
